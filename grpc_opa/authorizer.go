@@ -42,6 +42,8 @@ var (
 	ErrForbidden  = status.Errorf(codes.PermissionDenied, "Request forbidden: not authorized")
 	ErrUnknown    = status.Errorf(codes.Unknown, "Unknown error")
 	ErrInvalidArg = status.Errorf(codes.InvalidArgument, "Invalid argument")
+	// ErrUnauthenticated is returned when the bearer token is missing or cannot be parsed/verified.
+	ErrUnauthenticated = status.Errorf(codes.Unauthenticated, "Request unauthenticated: invalid or missing token")
 )
 
 // DecisionInput is app/service-specific data supplied by app/service ABAC requests
@@ -278,7 +280,10 @@ func (a *DefaultAuthorizer) Validate(ctx context.Context, fullMethod string, grp
 
 	rawJWT, errs := claimsVerifier([]string{bearer}, []string{newBearer})
 	if len(errs) > 0 {
-		return nil, fmt.Errorf("%q", errs)
+		// Log details server-side only; return a typed Unauthenticated error
+		// so that gRPC/grpc-gateway report 401 instead of Unknown/500.
+		logger.WithField("claimsErrors", fmt.Sprintf("%q", errs)).Warn("claims_verification_failed")
+		return nil, ErrUnauthenticated
 	}
 
 	reqID, ok := RequestIDFromContext(ctx)

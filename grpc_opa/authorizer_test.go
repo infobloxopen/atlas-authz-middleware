@@ -16,6 +16,9 @@ import (
 	"github.com/grpc-ecosystem/go-grpc-middleware/logging/logrus/ctxlogrus"
 	logrus "github.com/sirupsen/logrus"
 	logrustesthook "github.com/sirupsen/logrus/hooks/test"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 func TestRedactJWT(t *testing.T) {
@@ -463,4 +466,32 @@ type MockDecisionInputr struct {
 
 func (d MockDecisionInputr) GetDecisionInput(ctx context.Context, fullMethod string, grpcReq interface{}) (*DecisionInput, error) {
 	return &d.DecisionInput, nil
+}
+
+func TestEvaluateMalformedOrMissingTokenUnauthenticated(t *testing.T) {
+	tests := []struct {
+		name string
+		md   metadata.MD
+	}{
+		{"malformed token", metadata.Pairs("authorization", "Bearer not-a-jwt")},
+		{"two segment token", metadata.Pairs("authorization", "Bearer abc.def")},
+		{"missing token", metadata.MD{}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := metadata.NewIncomingContext(context.Background(), tc.md)
+			// default claims verifier (UnverifiedClaimFromBearers); OPA is never reached
+			authzr := NewDefaultAuthorizer("app", WithOpaClienter(opa_client.New("http://127.0.0.1:0")))
+			ok, _, err := authzr.Evaluate(ctx, "/identity_v1.UsersV1/UserConfirmationEmail", nil, authzr.OpaQuery)
+			if ok {
+				t.Fatalf("expected not authorized")
+			}
+			if got := status.Code(err); got != codes.Unauthenticated {
+				t.Fatalf("expected Unauthenticated, got %v (err=%v)", got, err)
+			}
+			if strings.Contains(err.Error(), "segments") {
+				t.Errorf("error leaks parse details: %v", err)
+			}
+		})
+	}
 }
