@@ -54,7 +54,7 @@ func (a *DefaultAuthorizer) FilterCompartmentPermissions(ctx context.Context, pe
 
 	rawJWT, errs := claimsVerifier([]string{bearer}, []string{newBearer})
 	if len(errs) > 0 {
-		return nil, fmt.Errorf("%q", errs)
+		return nil, claimsErrorsToStatus(lgNtry, errs)
 	}
 
 	opaReq := OPARequest{
@@ -106,7 +106,7 @@ func (a *DefaultAuthorizer) FilterCompartmentFeatures(ctx context.Context, featu
 
 	rawJWT, errs := claimsVerifier([]string{bearer}, []string{newBearer})
 	if len(errs) > 0 {
-		return nil, fmt.Errorf("%q", errs)
+		return nil, claimsErrorsToStatus(lgNtry, errs)
 	}
 
 	opaReq := OPARequest{
