@@ -16,6 +16,9 @@ import (
 	"github.com/grpc-ecosystem/go-grpc-middleware/logging/logrus/ctxlogrus"
 	logrus "github.com/sirupsen/logrus"
 	logrustesthook "github.com/sirupsen/logrus/hooks/test"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 func TestRedactJWT(t *testing.T) {
@@ -463,4 +466,89 @@ type MockDecisionInputr struct {
 
 func (d MockDecisionInputr) GetDecisionInput(ctx context.Context, fullMethod string, grpcReq interface{}) (*DecisionInput, error) {
 	return &d.DecisionInput, nil
+}
+
+func TestMalformedOrMissingTokenUnauthenticated(t *testing.T) {
+	failingVerifier := func([]string, []string) (string, []error) {
+		return "", []error{errors.New("boom: signature invalid")}
+	}
+	tokens := []struct {
+		name string
+		md   metadata.MD
+	}{
+		{"malformed token", metadata.Pairs("authorization", "Bearer not-a-jwt")},
+		{"two segment token", metadata.Pairs("authorization", "Bearer abc.def")},
+		{"missing token", metadata.MD{}},
+	}
+	// Every entry point that verifies claims must return the same typed error.
+	calls := []struct {
+		name string
+		call func(ctx context.Context, a *DefaultAuthorizer) (bool, error)
+	}{
+		{"Evaluate", func(ctx context.Context, a *DefaultAuthorizer) (bool, error) {
+			ok, _, err := a.Evaluate(ctx, "/identity_v1.UsersV1/UserConfirmationEmail", nil, a.OpaQuery)
+			return ok, err
+		}},
+		{"GetCurrentUserCompartments", func(ctx context.Context, a *DefaultAuthorizer) (bool, error) {
+			_, err := a.GetCurrentUserCompartments(ctx)
+			return false, err
+		}},
+		{"FilterCompartmentPermissions", func(ctx context.Context, a *DefaultAuthorizer) (bool, error) {
+			_, err := a.FilterCompartmentPermissions(ctx, FilterCompartmentPermissionsType{"p"})
+			return false, err
+		}},
+		{"FilterCompartmentFeatures", func(ctx context.Context, a *DefaultAuthorizer) (bool, error) {
+			_, err := a.FilterCompartmentFeatures(ctx, FilterCompartmentFeaturesType{"s": {"f"}})
+			return false, err
+		}},
+	}
+
+	for _, c := range calls {
+		for _, tc := range tokens {
+			t.Run(c.name+"/"+tc.name, func(t *testing.T) {
+				ctx := metadata.NewIncomingContext(context.Background(), tc.md)
+				// default claims verifier (UnverifiedClaimFromBearers); OPA is never reached
+				authzr := NewDefaultAuthorizer("app", WithOpaClienter(opa_client.New("http://127.0.0.1:0")))
+				ok, err := c.call(ctx, authzr)
+				if ok {
+					t.Fatalf("expected not authorized")
+				}
+				if err != ErrUnauthenticated {
+					t.Fatalf("expected ErrUnauthenticated, got %v", err)
+				}
+				if status.Code(err) != codes.Unauthenticated {
+					t.Fatalf("expected codes.Unauthenticated, got %v", status.Code(err))
+				}
+			})
+		}
+
+		t.Run(c.name+"/custom verifier error", func(t *testing.T) {
+			ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("authorization", "Bearer a.b.c"))
+			authzr := NewDefaultAuthorizer("app",
+				WithOpaClienter(opa_client.New("http://127.0.0.1:0")),
+				WithClaimsVerifier(failingVerifier))
+			_, err := c.call(ctx, authzr)
+			if err != ErrUnauthenticated {
+				t.Fatalf("expected ErrUnauthenticated, got %v", err)
+			}
+		})
+	}
+}
+
+func TestClaimsErrorsToStatusLogsDetailButDoesNotReturnIt(t *testing.T) {
+	logger, hook := logrustesthook.NewNullLogger()
+	err := claimsErrorsToStatus(logger, []error{errors.New("token contains an invalid number of segments")})
+	if err != ErrUnauthenticated {
+		t.Fatalf("expected ErrUnauthenticated, got %v", err)
+	}
+	if strings.Contains(err.Error(), "segments") {
+		t.Errorf("error leaks parse details: %v", err)
+	}
+	entry := hook.LastEntry()
+	if entry == nil || entry.Message != "claims_verification_failed" || entry.Level != logrus.WarnLevel {
+		t.Fatalf("expected warn log claims_verification_failed, got %#v", entry)
+	}
+	if !strings.Contains(fmt.Sprint(entry.Data["claimsErrors"]), "segments") {
+		t.Errorf("expected parse detail in log fields, got %v", entry.Data)
+	}
 }

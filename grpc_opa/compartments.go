@@ -38,7 +38,7 @@ func (a *DefaultAuthorizer) GetCurrentUserCompartments(ctx context.Context) ([]s
 
 	rawJWT, errs := claimsVerifier([]string{bearer}, []string{newBearer})
 	if len(errs) > 0 {
-		return nil, fmt.Errorf("%q", errs)
+		return nil, claimsErrorsToStatus(lgNtry, errs)
 	}
 
 	opaReq := OPARequest{
